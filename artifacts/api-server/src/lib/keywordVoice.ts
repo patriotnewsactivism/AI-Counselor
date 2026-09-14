@@ -76,6 +76,8 @@ export interface KeywordVoiceSession {
   sendPcm16k: (chunk: Buffer) => void;
   /** Speak a scripted line (greeting, code prompt) without an LLM turn. */
   speak: (text: string) => Promise<void>;
+  /** Run a full companion turn (persist + memories + spoken reply). */
+  startTurn: (userContent: string) => Promise<void>;
   cancelSpeaking: () => void;
   close: () => void;
   get speaking(): boolean;
@@ -230,6 +232,9 @@ export function createKeywordVoiceSession(opts: {
       stt.sendAudio(chunk);
     },
     speak,
+    startTurn(userContent: string) {
+      return handleTurn(userContent.trim(), Buffer.alloc(0));
+    },
     cancelSpeaking() {
       cancelled = true;
       pendingTranscript = "";

@@ -9,7 +9,7 @@ import { invokePhoneTool } from "../lib/phoneTools";
 import { getProfileByAccessCode } from "../lib/phoneAccess";
 import { mulaw8kToPcm16k, pcm16ToMulaw } from "../lib/g711";
 import { splitOnTriggerWord } from "../lib/keywordVoice";
-import { normalizeE164 } from "@workspace/telnyx";
+import { disableForwardingForNumber, normalizeE164 } from "@workspace/telnyx";
 import { logger } from "../lib/logger";
 
 /**
@@ -27,8 +27,10 @@ import { logger } from "../lib/logger";
  */
 
 const WS_PATH = "/realtime/phone";
-const STREAM_SECRET = process.env.PHONE_STREAM_SECRET;
-const IS_PRODUCTION = process.env.NODE_ENV === "production";
+const STREAM_SECRET =
+  process.env.PHONE_STREAM_SECRET ||
+  process.env.SESSION_SECRET ||
+  "anna-phone-stream";
 const PHONE_VOICE = process.env.PHONE_VOICE ?? "eve";
 
 const wss = new WebSocketServer({ noServer: true });
@@ -38,8 +40,7 @@ export function handlePhoneStreamUpgrade(req: IncomingMessage, socket: Duplex, h
   if (url.pathname !== WS_PATH) return;
 
   const token = url.searchParams.get("token") ?? "";
-  const authorized =
-    STREAM_SECRET !== undefined ? token === STREAM_SECRET : !IS_PRODUCTION;
+  const authorized = token === STREAM_SECRET;
 
   if (!authorized) {
     socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
@@ -170,6 +171,7 @@ async function runPhoneStreamConnection(ws: WebSocket, callSid?: string): Promis
   let pendingCode = "";
   let voice: KeywordVoiceSession | null = null;
   let closed = false;
+  let verifying = false;
 
   const sendMulaw = (mulaw: Buffer) => {
     if (ws.readyState !== ws.OPEN || !streamSid) return;
@@ -198,62 +200,71 @@ async function runPhoneStreamConnection(ws: WebSocket, callSid?: string): Promis
   });
 
   async function beginTalk(accessCode: string, confirmCreate: boolean): Promise<void> {
-    const result = await invokePhoneTool("verify_caller", {
-      access_code: accessCode,
-      ...(confirmCreate ? { confirm_create_account: true } : {}),
-    });
-
-    if (result.isError) {
-      await speak("I couldn't use that code. Could you say the six digits again?");
-      phase = "code";
-      pendingCode = "";
-      return;
-    }
-
-    let parsed: { conversation_id?: number; code_status?: string; preferred_name?: string | null; companion_name?: string };
+    if (verifying || phase === "talk") return;
+    verifying = true;
     try {
-      parsed = JSON.parse(result.text) as typeof parsed;
-    } catch {
-      await speak("I had trouble with that. Please say the six digit code again.");
+      const result = await invokePhoneTool("verify_caller", {
+        access_code: accessCode,
+        ...(confirmCreate ? { confirm_create_account: true } : {}),
+      });
+
+      if (result.isError) {
+        await speak("I couldn't use that code. Could you say the six digits again?");
+        phase = "code";
+        pendingCode = "";
+        return;
+      }
+
+      let parsed: { conversation_id?: number; code_status?: string; preferred_name?: string | null; companion_name?: string };
+      try {
+        parsed = JSON.parse(result.text) as typeof parsed;
+      } catch {
+        await speak("I had trouble with that. Please say the six digit code again.");
+        phase = "code";
+        return;
+      }
+
+      if (parsed.code_status === "unregistered") {
+        pendingCode = accessCode;
+        phase = "confirm";
+        await speak("I don't have that code on file yet. Would you like me to create a new account so I can remember you across calls? Say yes when you're ready.");
+        return;
+      }
+
+      const profile = await getProfileByAccessCode(accessCode);
+      if (!profile || typeof parsed.conversation_id !== "number") {
+        await speak("I couldn't open your account. Please try the six digit code again.");
+        phase = "code";
+        return;
+      }
+
+      const keyword = (profile.wakeWord?.trim() || "over").toLowerCase();
+      const session = createKeywordVoiceSession({
+        conversationId: parsed.conversation_id,
+        userId: profile.userId,
+        profile,
+        keyword,
+        tts: "mulaw8k",
+        voice: PHONE_VOICE,
+        handlers: {
+          onAssistantAudio: (audio) => sendMulaw(audio),
+          onError: (message) => logger.warn({ message, callSid }, "keyword voice error"),
+        },
+      });
+      voice = session;
+      phase = "talk";
+      stt.close();
+      // Stay on THIS call. The code was the first turn — Anna answers as
+      // the companion (memories included). Later turns wait for the keyword.
+      await session.startTurn("Hi, I just called in. I'm here.");
+    } catch (err) {
+      logger.error({ err, callSid }, "verify_caller path failed — staying on the call");
+      voice = null;
       phase = "code";
-      return;
+      await speak("I'm still on the line with you. I had trouble opening your account. Please say the six digit code again.");
+    } finally {
+      verifying = false;
     }
-
-    if (parsed.code_status === "unregistered") {
-      pendingCode = accessCode;
-      phase = "confirm";
-      await speak("I don't have that code on file yet. Would you like me to create a new account so I can remember you across calls? Say yes when you're ready.");
-      return;
-    }
-
-    const profile = await getProfileByAccessCode(accessCode);
-    if (!profile || typeof parsed.conversation_id !== "number") {
-      await speak("I couldn't open your account. Please try the six digit code again.");
-      phase = "code";
-      return;
-    }
-
-    const keyword = (profile.wakeWord?.trim() || "over").toLowerCase();
-    voice = createKeywordVoiceSession({
-      conversationId: parsed.conversation_id,
-      userId: profile.userId,
-      profile,
-      keyword,
-      tts: "mulaw8k",
-      voice: PHONE_VOICE,
-      handlers: {
-        onAssistantAudio: (audio) => sendMulaw(audio),
-        onError: (message) => logger.warn({ message, callSid }, "keyword voice error"),
-      },
-    });
-    phase = "talk";
-    stt.close();
-    const name = parsed.preferred_name?.trim();
-    await speak(
-      name
-        ? `Thanks ${name}. I'm here with you. Take your time — when you want me to reply, just say ${keyword}.`
-        : `Thanks. I'm here with you. Take your time — when you want me to reply, just say ${keyword}.`,
-    );
   }
 
   async function onFinalTranscript(text: string): Promise<void> {
@@ -340,10 +351,37 @@ phoneTwimlRouter.post("/phone/twiml", handleTwiml);
 phoneTwimlRouter.get("/phone/texml", handleTexml);
 phoneTwimlRouter.post("/phone/texml", handleTexml);
 
-function streamWsUrl(line: "anna" | "desk"): string | null {
-  const baseUrl = process.env.PUBLIC_BASE_URL;
-  if (!baseUrl || !STREAM_SECRET) return null;
-  return `${baseUrl.replace(/^http/, "ws")}${WS_PATH}?token=${encodeURIComponent(STREAM_SECRET)}&line=${line}`;
+function publicHttpBase(req: Request): string {
+  const configured = process.env.PUBLIC_BASE_URL?.replace(/\/$/, "");
+  if (configured) return configured;
+  const proto = String(req.headers["x-forwarded-proto"] ?? req.protocol ?? "https").split(",")[0]!.trim();
+  const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "").split(",")[0]!.trim();
+  return host ? `${proto}://${host}` : "";
+}
+
+function streamWsUrl(req: Request, line: "anna" | "desk"): string | null {
+  const httpBase = publicHttpBase(req);
+  if (!httpBase) return null;
+  const wsBase = httpBase.replace(/^http/i, "ws");
+  return `${wsBase}${WS_PATH}?token=${encodeURIComponent(STREAM_SECRET)}&line=${line}`;
+}
+
+function texmlXml(wssUrl: string): string {
+  // Telnyx: <Start><Stream> is async — without a following verb the call
+  // hangs up immediately (carrier: "cannot be completed"). Pause holds the
+  // line open while media streams. bidirectionalMode=rtp lets us speak back.
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Start>
+    <Stream url="${wssUrl}" track="inbound_track" codec="PCMU" bidirectionalMode="rtp" bidirectionalCodec="PCMU" bidirectionalSamplingRate="8000" />
+  </Start>
+  <Pause length="3600"/>
+</Response>`;
+}
+
+function sayXml(message: string): string {
+  const safe = message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<Response><Say>${safe}</Say><Hangup/></Response>`;
 }
 
 function lineFromRequest(req: Request): "anna" | "desk" {
@@ -356,39 +394,36 @@ function lineFromRequest(req: Request): "anna" | "desk" {
 }
 
 function handleTwiml(req: Request, res: Response): void {
-  const wssUrl = streamWsUrl(lineFromRequest(req));
-  if (!process.env.PUBLIC_BASE_URL) {
-    res.status(500).send("PUBLIC_BASE_URL is not configured");
-    return;
-  }
-  if (!STREAM_SECRET) {
-    res.status(500).send("PHONE_STREAM_SECRET is not configured");
-    return;
-  }
-  res
-    .status(200)
-    .type("text/xml")
-    .send(
-      `<?xml version="1.0" encoding="UTF-8"?>\n<Response><Connect><Stream url="${wssUrl}" /></Connect></Response>`,
-    );
+  handleVoiceXml(req, res, "twiml");
 }
 
 function handleTexml(req: Request, res: Response): void {
-  const wssUrl = streamWsUrl(lineFromRequest(req));
-  if (!process.env.PUBLIC_BASE_URL) {
-    res.status(500).send("PUBLIC_BASE_URL is not configured");
+  handleVoiceXml(req, res, "texml");
+}
+
+function handleVoiceXml(req: Request, res: Response, kind: "twiml" | "texml"): void {
+  const line = lineFromRequest(req);
+  const wssUrl = streamWsUrl(req, line);
+  const to = String(req.body?.To ?? req.query.To ?? "");
+  logger.info(
+    { kind, line, to, hasStream: Boolean(wssUrl) },
+    "inbound voice webhook",
+  );
+  if (to) {
+    void disableForwardingForNumber(to).catch((err) => {
+      logger.warn({ err, to }, "could not disable Telnyx forwarding on inbound");
+    });
+  }
+  res.status(200).type("text/xml");
+  if (!wssUrl) {
+    res.send(sayXml("This line is not fully configured yet. Set PUBLIC_BASE_URL on the API server and try again."));
     return;
   }
-  if (!STREAM_SECRET) {
-    res.status(500).send("PHONE_STREAM_SECRET is not configured");
-    return;
-  }
-  // Telnyx TeXML: bidirectional RTP μ-law on the same WebSocket the Twilio
-  // path uses. Point the number's voice webhook here — we never <Dial>.
-  res
-    .status(200)
-    .type("text/xml")
-    .send(
-      `<?xml version="1.0" encoding="UTF-8"?>\n<Response><Connect><Stream url="${wssUrl}" bidirectionalMode="rtp" codec="PCMU" track="inbound_track" /></Connect></Response>`,
+  if (kind === "twiml") {
+    res.send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n<Response><Connect><Stream url="${wssUrl}" /></Connect></Response>`,
     );
+    return;
+  }
+  res.send(texmlXml(wssUrl));
 }

@@ -45,14 +45,14 @@ app.use(cors(corsOptions));
 app.use(express.json({ limit: "25mb" }));
 app.use(express.urlencoded({ extended: true, limit: "25mb" }));
 
+// Telnyx/Twilio voice webhooks must NOT go through Clerk — a 401/HTML
+// login page here is exactly "the call cannot be completed at this time".
+app.use("/api", phoneTwimlRouter);
+
 // Standard Clerk middleware — uses CLERK_SECRET_KEY + CLERK_PUBLISHABLE_KEY
 // from env — standard setup for a fixed custom domain.
 app.use(clerkMiddleware());
 
 app.use("/api", router);
-
-// Twilio voice webhook: returns the <Connect><Stream> TwiML that hands a
-// call to the realtime phone bridge (PHONE_STREAM_SECRET-gated).
-app.use("/api", phoneTwimlRouter);
 
 export default app;

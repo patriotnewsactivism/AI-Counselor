@@ -91,16 +91,25 @@ interface TexmlAppOne {
 
 const APP_NAME = "ai-counselor-anna";
 
+const APP_SETTINGS = {
+  voice_method: "POST" as const,
+  first_command_timeout: false,
+  first_command_timeout_secs: 30,
+  active: true,
+};
+
 export async function ensureTexmlApplication(voiceUrl: string): Promise<string> {
   const existingId = process.env.TELNYX_TEXML_APP_ID?.trim();
   if (existingId) {
-    await telnyxFetch(`/texml_applications/${existingId}`, {
-      method: "PATCH",
-      body: JSON.stringify({ voice_url: voiceUrl, voice_method: "POST" }),
-    }).catch(() => {
-      /* app id might be stale; fall through to find/create */
-    });
-    return existingId;
+    try {
+      await telnyxFetch(`/texml_applications/${existingId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ voice_url: voiceUrl, ...APP_SETTINGS }),
+      });
+      return existingId;
+    } catch {
+      /* stale id — find or create below */
+    }
   }
 
   const listed = await telnyxFetch<TexmlAppList>("/texml_applications?page[size]=50");
@@ -108,7 +117,7 @@ export async function ensureTexmlApplication(voiceUrl: string): Promise<string> 
   if (match?.id) {
     await telnyxFetch(`/texml_applications/${match.id}`, {
       method: "PATCH",
-      body: JSON.stringify({ voice_url: voiceUrl, voice_method: "POST" }),
+      body: JSON.stringify({ voice_url: voiceUrl, ...APP_SETTINGS }),
     });
     return match.id;
   }
@@ -118,7 +127,7 @@ export async function ensureTexmlApplication(voiceUrl: string): Promise<string> 
     body: JSON.stringify({
       friendly_name: APP_NAME,
       voice_url: voiceUrl,
-      voice_method: "POST",
+      ...APP_SETTINGS,
     }),
   });
   if (!created.data?.id) throw new Error("Telnyx did not return a TeXML application id");
@@ -151,4 +160,14 @@ export async function disableCallForwarding(phoneNumberId: string): Promise<void
       call_forwarding: { call_forwarding_enabled: false },
     }),
   });
+}
+
+/** Best-effort: stop forwarding on a DID so a dropped stream can't ring the owner's cell. */
+export async function disableForwardingForNumber(e164: string): Promise<void> {
+  const want = normalizeE164(e164);
+  if (!want || !telnyxConfigured()) return;
+  const numbers = await listPhoneNumbers();
+  const match = numbers.find((n) => normalizeE164(n.phoneNumber) === want);
+  if (!match) return;
+  await disableCallForwarding(match.id);
 }

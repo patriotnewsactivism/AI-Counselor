@@ -9,6 +9,20 @@ router.get("/healthz", (_req, res) => {
   res.json(data);
 });
 
+/** Unauthenticated phone-line diagnostic. Never returns secrets. */
+router.get("/healthz/phone", (_req, res) => {
+  const base = process.env.PUBLIC_BASE_URL?.replace(/\/$/, "") ?? null;
+  res.json({
+    publicBaseUrlSet: Boolean(base),
+    streamSecretSet: Boolean(process.env.PHONE_STREAM_SECRET || process.env.SESSION_SECRET),
+    telnyxKeySet: Boolean(process.env.TELNYX_API_KEY),
+    annaNumber: process.env.TELNYX_ANNA_NUMBER ?? null,
+    deskNumber: process.env.TELNYX_DESK_NUMBER ?? null,
+    texmlWebhook: base ? `${base}/api/phone/texml` : "/api/phone/texml (set PUBLIC_BASE_URL)",
+    hint: "A new Telnyx number must be assigned to the TeXML app (Settings → Phone lines → Use for Anna). Until then the carrier plays 'call cannot be completed'.",
+  });
+});
+
 /**
  * Reports which LLM providers are actually reachable, so a dead reply chain
  * can be diagnosed from a browser instead of by reading server logs.

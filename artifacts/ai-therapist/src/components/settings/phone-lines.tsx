@@ -86,7 +86,7 @@ export function PhoneLinesSection() {
         <div>
           <h2 className="font-serif text-xl text-foreground">Phone lines</h2>
           <p className="text-xs text-muted-foreground mt-1 max-w-[90%] leading-relaxed">
-            Call these Telnyx numbers — not the old Grok Voice Agent number. Anna listens until you say your sign-off word. The front desk takes a message. Neither line will ring your personal phone after the access code.
+            Call these Telnyx numbers — not the old Grok Voice Agent number. A new DID must be assigned below or Telnyx will play “the call cannot be completed.” Anna listens until your sign-off word. The front desk takes a message.
           </p>
         </div>
       </div>
