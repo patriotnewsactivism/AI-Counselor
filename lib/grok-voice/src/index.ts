@@ -1,7 +1,14 @@
 import WebSocket from "ws";
 import { XAI_API_KEY, XAI_REST_BASE, XAI_STT_WS_URL } from "./client";
 
-export { XAI_API_KEY };
+export { XAI_API_KEY, XAI_VOICE_AGENT_ID, XAI_VOICE_MODEL, XAI_REALTIME_WS_URL } from "./client";
+export {
+  GrokRealtimeSession,
+  REALTIME_PCM_SAMPLE_RATE,
+  eventText,
+  type GrokRealtimeSessionOpts,
+  type RealtimeEvent,
+} from "./realtime";
 
 /**
  * Synthesizes speech from text using xAI's Grok TTS REST endpoint.

@@ -1,27 +1,22 @@
 import { forwardRef, useImperativeHandle, useRef, useState } from "react";
 
 /**
- * NEW Grok-powered live voice component. Built ALONGSIDE the existing
- * `voice-recorder.tsx` (MediaRecorder + HTTP + Deepgram) -- nothing old has
- * been removed or wired in yet. This file is not imported by companion.tsx
- * yet; it exists so it can be reviewed, typechecked, and wired in during a
- * session where the user can live-test with a real microphone.
+ * Live voice capture for `/ws/voice-stream`.
  *
- * Talks to the `/ws/voice-stream` route (see
- * artifacts/api-server/src/routes/conversations/voiceStream.ts) which
- * replaces the old client-side silence-timer VAD with Grok's own
- * server-side streaming STT + endpointing -- this component just streams
- * raw mic audio continuously and reacts to server-sent events. No client
- * VAD math, no "how long was that pause" guessing.
+ * Streams raw mic PCM to the API, which proxies it to xAI's Speech-to-Speech
+ * Realtime API (hosted Voice Agent). Assistant audio comes back as PCM16LE
+ * 16 kHz frames (not MPEG). Transcripts are persisted server-side.
  *
- * Protocol (must match the server exactly):
+ * Protocol:
  *   Client -> server: binary PCM16LE mono 16kHz frames, plus
  *                      {type:"barge-in"} JSON control frames.
- *   Server -> client: {type:"transcript", text, isFinal}
+ *   Server -> client: {type:"session-ready", sampleRate, encoding}
+ *                      {type:"transcript", text, isFinal}
  *                      {type:"assistant-sentence", text}
- *                      <binary audio/mpeg frame(s)>
+ *                      {type:"speech-started"}
  *                      {type:"assistant-done"}
  *                      {type:"error", message}
+ *                      <binary PCM16LE frames>
  */
 
 export type StreamTurnState = "idle" | "connecting" | "listening" | "speaking" | "error";
@@ -51,8 +46,10 @@ interface VoiceStreamRecorderProps {
 }
 
 type ServerEvent =
+  | { type: "session-ready"; sampleRate?: number; encoding?: string }
   | { type: "transcript"; text: string; isFinal: boolean }
   | { type: "assistant-sentence"; text: string }
+  | { type: "speech-started" }
   | { type: "assistant-done" }
   | { type: "error"; message: string };
 
@@ -60,9 +57,7 @@ const TARGET_SAMPLE_RATE = 16000;
 const SCRIPT_PROCESSOR_BUFFER_SIZE = 4096;
 
 /** Downsamples a Float32 buffer from `inRate` to 16kHz and converts to
- * signed 16-bit PCM, little-endian -- the exact format Grok's streaming STT
- * expects. Simple linear-interpolation resampler; audio quality is more
- * than sufficient for speech recognition. */
+ * signed 16-bit PCM, little-endian. Simple linear-interpolation resampler. */
 function floatTo16kPcm(input: Float32Array, inRate: number): ArrayBuffer {
   if (inRate === TARGET_SAMPLE_RATE) {
     const buffer = new ArrayBuffer(input.length * 2);
@@ -90,6 +85,13 @@ function floatTo16kPcm(input: Float32Array, inRate: number): ArrayBuffer {
   return buffer;
 }
 
+function pcm16ToFloat32(pcm: ArrayBuffer): Float32Array {
+  const int16 = new Int16Array(pcm);
+  const float32 = new Float32Array(int16.length);
+  for (let i = 0; i < int16.length; i += 1) float32[i] = int16[i] / 32768;
+  return float32;
+}
+
 export const VoiceStreamRecorder = forwardRef<VoiceStreamRecorderHandle, VoiceStreamRecorderProps>(
   function VoiceStreamRecorder(
     { wsBaseUrl, getToken, onTurnStateChange, onTranscript, onAssistantSentence, onAssistantDone, onError },
@@ -101,18 +103,27 @@ export const VoiceStreamRecorder = forwardRef<VoiceStreamRecorderHandle, VoiceSt
     const audioContextRef = useRef<AudioContext | null>(null);
     const processorRef = useRef<ScriptProcessorNode | null>(null);
     const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
-    const mutedRef = useRef(false);
-    const playbackQueueRef = useRef<Blob[]>([]);
-    const playbackAudioRef = useRef<HTMLAudioElement | null>(null);
-    const isPlayingRef = useRef(false);
     const activeRef = useRef(false);
+    const playingSourcesRef = useRef<AudioBufferSourceNode[]>([]);
+    const nextPlayTimeRef = useRef(0);
+    const isPlayingRef = useRef(false);
 
     const setTurnState = (next: StreamTurnState) => {
       setTurnStateState(next);
       onTurnStateChange?.(next);
     };
 
+    const stopPlayback = () => {
+      for (const src of playingSourcesRef.current) {
+        try { src.stop(); } catch { /* already stopped */ }
+      }
+      playingSourcesRef.current = [];
+      nextPlayTimeRef.current = 0;
+      isPlayingRef.current = false;
+    };
+
     const releaseAudioCapture = () => {
+      stopPlayback();
       processorRef.current?.disconnect();
       processorRef.current = null;
       sourceRef.current?.disconnect();
@@ -126,31 +137,33 @@ export const VoiceStreamRecorder = forwardRef<VoiceStreamRecorderHandle, VoiceSt
       }
     };
 
-    const playNextInQueue = () => {
-      if (isPlayingRef.current) return;
-      const next = playbackQueueRef.current.shift();
-      if (!next) return;
+    const playPcmChunk = (pcm: ArrayBuffer) => {
+      const ctx = audioContextRef.current;
+      if (!ctx || !activeRef.current) return;
+      const float32 = pcm16ToFloat32(pcm);
+      if (float32.length === 0) return;
+
+      const buffer = ctx.createBuffer(1, float32.length, TARGET_SAMPLE_RATE);
+      buffer.getChannelData(0).set(float32);
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(ctx.destination);
+
+      const now = ctx.currentTime;
+      if (nextPlayTimeRef.current < now) nextPlayTimeRef.current = now;
+      src.start(nextPlayTimeRef.current);
+      nextPlayTimeRef.current += buffer.duration;
+      playingSourcesRef.current.push(src);
       isPlayingRef.current = true;
-      mutedRef.current = true; // don't let the mic pick up Aura's own voice
       setTurnState("speaking");
-      const url = URL.createObjectURL(next);
-      const audio = playbackAudioRef.current ?? new Audio();
-      playbackAudioRef.current = audio;
-      audio.src = url;
-      audio.onended = () => {
-        URL.revokeObjectURL(url);
-        isPlayingRef.current = false;
-        if (playbackQueueRef.current.length > 0) {
-          playNextInQueue();
-        } else if (activeRef.current) {
-          mutedRef.current = false;
-          setTurnState("listening");
+
+      src.onended = () => {
+        playingSourcesRef.current = playingSourcesRef.current.filter((node) => node !== src);
+        if (playingSourcesRef.current.length === 0) {
+          isPlayingRef.current = false;
+          if (activeRef.current) setTurnState("listening");
         }
       };
-      void audio.play().catch((err) => {
-        console.error("Failed to play assistant audio chunk", err);
-        isPlayingRef.current = false;
-      });
     };
 
     const stop = () => {
@@ -158,7 +171,6 @@ export const VoiceStreamRecorder = forwardRef<VoiceStreamRecorderHandle, VoiceSt
       wsRef.current?.close();
       wsRef.current = null;
       releaseAudioCapture();
-      playbackQueueRef.current = [];
       setTurnState("idle");
     };
 
@@ -183,6 +195,7 @@ export const VoiceStreamRecorder = forwardRef<VoiceStreamRecorderHandle, VoiceSt
         const context = new AudioContextClass();
         await context.resume();
         audioContextRef.current = context;
+        nextPlayTimeRef.current = 0;
 
         const wsUrl = `${wsBaseUrl}/ws/voice-stream?conversationId=${encodeURIComponent(String(conversationId))}&token=${encodeURIComponent(token)}`;
         const ws = new WebSocket(wsUrl);
@@ -191,18 +204,14 @@ export const VoiceStreamRecorder = forwardRef<VoiceStreamRecorderHandle, VoiceSt
 
         ws.onopen = () => {
           activeRef.current = true;
-          mutedRef.current = false;
           setTurnState("listening");
 
           const source = context.createMediaStreamSource(stream);
           sourceRef.current = source;
-          // ScriptProcessorNode is deprecated but universally supported and
-          // far simpler to ship correctly than an AudioWorklet module under
-          // time pressure; fine for speech-only capture at this volume.
           const processor = context.createScriptProcessor(SCRIPT_PROCESSOR_BUFFER_SIZE, 1, 1);
           processorRef.current = processor;
           processor.onaudioprocess = (event) => {
-            if (!activeRef.current || mutedRef.current || ws.readyState !== WebSocket.OPEN) return;
+            if (!activeRef.current || ws.readyState !== WebSocket.OPEN) return;
             const input = event.inputBuffer.getChannelData(0);
             const pcm = floatTo16kPcm(input, context.sampleRate);
             ws.send(pcm);
@@ -212,31 +221,35 @@ export const VoiceStreamRecorder = forwardRef<VoiceStreamRecorderHandle, VoiceSt
         };
 
         ws.onmessage = (event) => {
-          if (typeof event.data === "string") {
-            let parsed: ServerEvent;
-            try {
-              parsed = JSON.parse(event.data);
-            } catch {
-              return;
-            }
-            if (parsed.type === "transcript") {
-              onTranscript?.(parsed.text, parsed.isFinal);
-            } else if (parsed.type === "assistant-sentence") {
-              onAssistantSentence?.(parsed.text);
-            } else if (parsed.type === "assistant-done") {
-              onAssistantDone?.();
-              if (playbackQueueRef.current.length === 0 && !isPlayingRef.current) {
-                mutedRef.current = false;
-                setTurnState("listening");
-              }
-            } else if (parsed.type === "error") {
-              onError?.(parsed.message);
-            }
+          if (typeof event.data !== "string") {
+            playPcmChunk(event.data as ArrayBuffer);
             return;
           }
-          const blob = new Blob([event.data as ArrayBuffer], { type: "audio/mpeg" });
-          playbackQueueRef.current.push(blob);
-          playNextInQueue();
+          let parsed: ServerEvent;
+          try {
+            parsed = JSON.parse(event.data) as ServerEvent;
+          } catch {
+            return;
+          }
+          if (parsed.type === "session-ready") {
+            return;
+          }
+          if (parsed.type === "transcript") {
+            onTranscript?.(parsed.text, parsed.isFinal);
+          } else if (parsed.type === "assistant-sentence") {
+            onAssistantSentence?.(parsed.text);
+          } else if (parsed.type === "speech-started") {
+            stopPlayback();
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: "barge-in" }));
+            }
+            if (activeRef.current) setTurnState("listening");
+          } else if (parsed.type === "assistant-done") {
+            onAssistantDone?.();
+            if (!isPlayingRef.current && activeRef.current) setTurnState("listening");
+          } else if (parsed.type === "error") {
+            onError?.(parsed.message);
+          }
         };
 
         ws.onerror = () => {

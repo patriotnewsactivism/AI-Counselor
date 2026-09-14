@@ -99,6 +99,11 @@ async function buildAll() {
       "puppeteer",
       "puppeteer-core",
       "electron",
+      // The `ws` client does not survive esbuild's CJS->ESM bundling: an
+      // outbound WebSocket created inside the bundle silently never
+      // connects (no open/error) while the same code unbundled works.
+      // Resolve it from node_modules at runtime instead.
+      "ws",
     ],
     sourcemap: "linked",
     plugins: [

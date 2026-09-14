@@ -89,10 +89,15 @@ export default defineConfig({
     fs: {
       strict: true,
     },
-    // In local dev, proxy API calls to the backend server
+    // In local dev, proxy API calls and the voice WebSocket to the backend
     proxy: {
       '/api': {
         target: process.env.API_DEV_TARGET ?? 'http://localhost:8080',
+        changeOrigin: true,
+      },
+      '/ws': {
+        target: process.env.API_DEV_TARGET ?? 'http://localhost:8080',
+        ws: true,
         changeOrigin: true,
       },
     },

@@ -20,6 +20,9 @@
     },
     {
       "path": "./lib/grok-voice"
+    },
+    {
+      "path": "./lib/xai-realtime"
     }
   ]
 }

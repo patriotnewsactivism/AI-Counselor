@@ -18,7 +18,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * that broke a build once already today.
  */
 router.post("/conversations/:id/email", requireAuth, async (req, res): Promise<void> => {
-  const id = parseInt(req.params.id, 10);
+  const id = parseInt(String(req.params.id), 10);
   if (Number.isNaN(id)) {
     res.status(400).json({ error: "Invalid conversation id" });
     return;

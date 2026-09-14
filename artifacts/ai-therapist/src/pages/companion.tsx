@@ -23,13 +23,17 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Textarea } from "@/components/ui/textarea";
 
 /** wss://<api host> derived from the same VITE_API_URL the rest of the app
- * uses for HTTP calls (see main.tsx). Empty in local dev, where Vite proxies
- * same-origin — the Grok streaming pipeline isn't available in that case
- * since there's no separate API origin to build a WS URL from. Falls back
- * to the Web Speech API LiveConversation instead. */
+ * uses for HTTP calls (see main.tsx). In local Vite dev with no VITE_API_URL,
+ * same-origin is used so `/ws` can be proxied to the API server. */
 function deriveWsBaseUrl(): string | null {
   const apiUrl = import.meta.env.VITE_API_URL;
-  if (!apiUrl) return null;
+  if (!apiUrl) {
+    if (import.meta.env.DEV && typeof window !== "undefined") {
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      return `${proto}//${window.location.host}`;
+    }
+    return null;
+  }
   try {
     const url = new URL(apiUrl);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";

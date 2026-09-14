@@ -7,6 +7,10 @@ import { fallbackGenerateContent, fallbackGenerateContentStream } from "./fallba
 export { ai, GEMINI_MODEL } from "./client";
 export { identifyOrEnrollSpeaker, type EnrolledProfile, type SpeakerResult } from "./speaker";
 export { probeProviders, type ProviderProbe } from "./fallback";
+// buildSystemInstruction is provider-agnostic text (persona + memories) --
+// reused as the system prompt for non-fallback-chain models (e.g. the xAI
+// realtime voice agent).
+export { buildSystemInstruction } from "./persona";
 
 export interface ChatTurn {
   role: "user" | "assistant";
