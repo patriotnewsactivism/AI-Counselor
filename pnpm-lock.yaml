@@ -365,6 +365,9 @@ importers:
       '@workspace/grok-voice':
         specifier: workspace:*
         version: link:../../lib/grok-voice
+      '@workspace/telnyx':
+        specifier: workspace:*
+        version: link:../../lib/telnyx
       '@workspace/xai-realtime':
         specifier: workspace:*
         version: link:../../lib/xai-realtime
@@ -505,6 +508,12 @@ importers:
       '@types/ws':
         specifier: ^8.5.13
         version: 8.18.1
+
+  lib/telnyx:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 25.9.5
 
   lib/xai-realtime:
     dependencies:

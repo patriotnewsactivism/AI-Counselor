@@ -13,6 +13,8 @@ import { VoiceProfilesSection } from "@/components/settings/voice-profiles";
 import { HistoryPinSection } from "@/components/settings/history-pin";
 import { VoiceIdSection } from "@/components/settings/voice-id";
 import { PhoneAccessCodeSection } from "@/components/settings/phone-access-code";
+import { PhoneLinesSection } from "@/components/settings/phone-lines";
+import { CallPreferencesSection } from "@/components/settings/call-preferences";
 
 export default function SettingsPage() {
   const { data: profile, isLoading: isLoadingProfile } = useGetProfile();
@@ -195,7 +197,11 @@ export default function SettingsPage() {
 
           <VoiceProfilesSection />
 
+          <PhoneLinesSection />
+
           <PhoneAccessCodeSection />
+
+          <CallPreferencesSection />
 
           <HistoryPinSection />
           <VoiceIdSection />
