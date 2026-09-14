@@ -103,6 +103,7 @@ export const VoiceStreamRecorder = forwardRef<VoiceStreamRecorderHandle, VoiceSt
     const audioContextRef = useRef<AudioContext | null>(null);
     const processorRef = useRef<ScriptProcessorNode | null>(null);
     const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+    const silentGainRef = useRef<GainNode | null>(null);
     const activeRef = useRef(false);
     const playingSourcesRef = useRef<AudioBufferSourceNode[]>([]);
     const nextPlayTimeRef = useRef(0);
@@ -126,6 +127,8 @@ export const VoiceStreamRecorder = forwardRef<VoiceStreamRecorderHandle, VoiceSt
       stopPlayback();
       processorRef.current?.disconnect();
       processorRef.current = null;
+      silentGainRef.current?.disconnect();
+      silentGainRef.current = null;
       sourceRef.current?.disconnect();
       sourceRef.current = null;
       streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -217,7 +220,13 @@ export const VoiceStreamRecorder = forwardRef<VoiceStreamRecorderHandle, VoiceSt
             ws.send(pcm);
           };
           source.connect(processor);
-          processor.connect(context.destination);
+          // ScriptProcessor only runs when connected to destination; keep
+          // gain at 0 so the mic isn't played back through the speakers.
+          const silent = context.createGain();
+          silent.gain.value = 0;
+          silentGainRef.current = silent;
+          processor.connect(silent);
+          silent.connect(context.destination);
         };
 
         ws.onmessage = (event) => {
