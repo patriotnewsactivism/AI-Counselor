@@ -7,6 +7,7 @@ import conversationsRouter from "./conversations";
 import voiceProfilesRouter from "./voiceProfiles";
 import historyRouter from "./history";
 import phoneAccessRouter from "./phoneAccess";
+import phoneLinesRouter from "./phoneLines";
 import mcpBridgeRouter from "./mcpBridge";
 import voiceAuthRouter from "./voiceAuth";
 
@@ -20,6 +21,7 @@ router.use(conversationsRouter);
 router.use(voiceProfilesRouter);
 router.use(historyRouter);
 router.use(phoneAccessRouter);
+router.use(phoneLinesRouter);
 router.use(mcpBridgeRouter);
 router.use(voiceAuthRouter);
 

@@ -26,7 +26,8 @@
     "pino": "^9.14.0",
     "pino-http": "^10.5.0",
     "ws": "^8.18.0",
-    "@workspace/grok-voice": "workspace:*"
+    "@workspace/grok-voice": "workspace:*",
+    "@workspace/telnyx": "workspace:*"
   },
   "devDependencies": {
     "@types/cookie-parser": "^1.4.10",

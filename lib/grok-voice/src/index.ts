@@ -20,7 +20,13 @@ export {
 export async function synthesizeSpeechGrok(
   text: string,
   voice = "eve",
+  format: "mp3" | "pcm8k" = "mp3",
 ): Promise<{ audio: Buffer; mimeType: string }> {
+  const output_format =
+    format === "pcm8k"
+      ? { codec: "pcm", sample_rate: 8000 }
+      : { codec: "mp3", sample_rate: 24000, bit_rate: 128000 };
+
   const response = await fetch(`${XAI_REST_BASE}/tts`, {
     method: "POST",
     headers: {
@@ -31,7 +37,7 @@ export async function synthesizeSpeechGrok(
       text,
       voice_id: voice,
       language: "en",
-      output_format: { codec: "mp3", sample_rate: 24000, bit_rate: 128000 },
+      output_format,
       optimize_streaming_latency: 1,
     }),
   });
@@ -42,7 +48,10 @@ export async function synthesizeSpeechGrok(
   }
 
   const arrayBuffer = await response.arrayBuffer();
-  return { audio: Buffer.from(arrayBuffer), mimeType: "audio/mpeg" };
+  return {
+    audio: Buffer.from(arrayBuffer),
+    mimeType: format === "pcm8k" ? "audio/pcm" : "audio/mpeg",
+  };
 }
 
 export interface GrokTranscriptEvent {

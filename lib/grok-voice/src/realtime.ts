@@ -11,7 +11,8 @@ export const REALTIME_PCM_SAMPLE_RATE = 16000;
 export type RealtimeEvent = Record<string, unknown> & { type: string };
 
 export interface GrokRealtimeSessionOpts {
-  /** When true (default), bind the hosted console agent so voice/tools match the phone line. */
+  /** Bind the hosted console Voice Agent. Default false — that agent
+   * placed outbound calls after verify_caller. */
   useAgent?: boolean;
   instructions: string;
   voice?: string;
@@ -37,11 +38,14 @@ export class GrokRealtimeSession {
   private ws: WebSocket;
   private closed = false;
   private opened = false;
+  private readySettled = false;
   private queue: Array<string | Buffer> = [];
   readonly ready: Promise<void>;
+  private resolveReady: () => void = () => {};
+  private rejectReady: (err: Error) => void = () => {};
 
   constructor(opts: GrokRealtimeSessionOpts) {
-    const useAgent = opts.useAgent !== false;
+    const useAgent = opts.useAgent === true;
     const params = new URLSearchParams();
     if (useAgent && XAI_VOICE_AGENT_ID) {
       params.set("agent_id", XAI_VOICE_AGENT_ID);
@@ -54,35 +58,44 @@ export class GrokRealtimeSession {
     });
 
     this.ready = new Promise((resolve, reject) => {
-      this.ws.once("open", () => {
-        this.opened = true;
-        this.flush();
-        this.updateSession({
-          instructions: opts.instructions,
-          voice: opts.voice ?? "eve",
-          turn_detection: {
-            type: "server_vad",
-            silence_duration_ms: opts.silenceDurationMs ?? 800,
-            threshold: 0.85,
-            prefix_padding_ms: 333,
+      this.resolveReady = resolve;
+      this.rejectReady = reject;
+    });
+
+    this.ws.once("open", () => {
+      this.opened = true;
+      this.flush();
+      this.updateSession({
+        instructions: opts.instructions,
+        voice: opts.voice ?? "eve",
+        turn_detection: {
+          type: "server_vad",
+          silence_duration_ms: opts.silenceDurationMs ?? 800,
+          threshold: 0.85,
+          prefix_padding_ms: 333,
+        },
+        audio: {
+          input: {
+            format: { type: "audio/pcm", rate: REALTIME_PCM_SAMPLE_RATE },
+            transport: "binary",
           },
-          audio: {
-            input: {
-              format: { type: "audio/pcm", rate: REALTIME_PCM_SAMPLE_RATE },
-              transport: "binary",
-            },
-            output: {
-              format: { type: "audio/pcm", rate: REALTIME_PCM_SAMPLE_RATE },
-              transport: "binary",
-            },
+          output: {
+            format: { type: "audio/pcm", rate: REALTIME_PCM_SAMPLE_RATE },
+            transport: "binary",
           },
-          ...(opts.tools && opts.tools.length > 0 ? { tools: opts.tools } : {}),
-        });
-        resolve();
+        },
+        ...(opts.tools && opts.tools.length > 0 ? { tools: opts.tools } : {}),
       });
-      this.ws.once("error", (err) => {
-        if (!this.opened) reject(err);
-      });
+      // Don't hang forever if the server never echoes session.updated.
+      setTimeout(() => this.settleReady(), 3000);
+    });
+    this.ws.once("error", (err) => {
+      if (!this.readySettled && !this.opened) this.rejectReady(err);
+    });
+    this.ws.once("close", (code) => {
+      if (!this.readySettled && !this.opened) {
+        this.rejectReady(new Error(`Voice agent connection closed (${code})`));
+      }
     });
 
     this.ws.on("message", (data: WebSocket.RawData, isBinary: boolean) => {
@@ -94,6 +107,8 @@ export class GrokRealtimeSession {
       try {
         const parsed = JSON.parse(data.toString()) as RealtimeEvent;
         if (typeof parsed?.type !== "string") return;
+
+        if (parsed.type === "session.updated") this.settleReady();
 
         if (parsed.type === "response.output_audio.delta" || parsed.type === "response.audio.delta") {
           const delta = typeof parsed.delta === "string" ? parsed.delta : "";
@@ -157,6 +172,12 @@ export class GrokRealtimeSession {
     } catch {
       /* already closed */
     }
+  }
+
+  private settleReady(): void {
+    if (this.readySettled) return;
+    this.readySettled = true;
+    this.resolveReady();
   }
 
   private sendRaw(data: string | Buffer): void {

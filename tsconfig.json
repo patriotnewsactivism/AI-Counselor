@@ -23,6 +23,9 @@
     },
     {
       "path": "./lib/xai-realtime"
+    },
+    {
+      "path": "./lib/telnyx"
     }
   ]
 }

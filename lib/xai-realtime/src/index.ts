@@ -219,7 +219,9 @@ export class XaiRealtimeSession {
         voice: voice ?? "eve",
         instructions,
         tools,
-        turn_detection: { type: "server_vad" },
+        // Manual turns only. server_vad is what makes live agents barge in
+        // on a pause; Anna waits for the sign-off keyword instead.
+        turn_detection: null,
         audio: {
           input: audio?.input ?? { format: { type: "audio/pcm", rate: 24000 } },
           output: audio?.output ?? { format: { type: "audio/pcm", rate: 24000 } },

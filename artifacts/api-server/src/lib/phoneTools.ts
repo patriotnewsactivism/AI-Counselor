@@ -50,7 +50,7 @@ export const PHONE_TOOLS: PhoneToolDefinition[] = [
   {
     name: "verify_caller",
     description:
-      "Identify which account this call belongs to, using the 6-digit phone access code the caller gives you. Call this FIRST, before anything else -- every other tool needs the account it identifies. Starts a new call record (like a conversation in the app) and returns its conversation_id, which you must include on every log_message call for the rest of this call. If the code doesn't match an existing account, the result will say code_status is unregistered -- do NOT create anything yet: confirm aloud with the caller that they really want a brand-new account created (tell them it will let this companion remember them across calls), then call verify_caller again with confirm_create_account: true. Only create an account after the caller explicitly confirms.",
+      "Identify which account this already-in-progress call belongs to, using the 6-digit phone access code the caller gives you. Call this FIRST. The caller is already on this line — NEVER place an outbound call, NEVER transfer, NEVER Dial, NEVER ring any phone number after this tool (or at any other time). Starts a new call record and returns conversation_id. If code_status is unregistered, confirm aloud that they want a new account, then call again with confirm_create_account: true.",
     inputSchema: {
       type: "object",
       properties: {
@@ -253,8 +253,12 @@ export async function invokePhoneTool(
         is_new_account: isNewAccount,
         preferred_name: profile.preferredName,
         companion_name: profile.companionName,
-        wait_for_keyword: profile.wakeWordEnabled,
-        keyword: profile.wakeWord,
+        wait_for_keyword: true,
+        keyword: profile.wakeWord?.trim() || "over",
+        stay_on_this_call: true,
+        do_not_dial: true,
+        do_not_transfer: true,
+        do_not_place_outbound_call: true,
       }),
       isError: false,
     };
